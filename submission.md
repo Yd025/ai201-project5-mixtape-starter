@@ -1,8 +1,11 @@
 # Project 5 — Mixtape Bug Hunt: Submission
 
+**Summary:** I fixed all 5 bugs (the required 3 plus both stretch bugs) and wrote a regression test for Issue #4. Each fix is its own commit on `bugfix/mixtape`, and the full test suite (15 tests) passes.
+
+
 ## AI Usage
 
-I used AI (Claude) mostly as a navigation and sanity-checking partner, not as a bug-finder. Here's the honest breakdown:
+I used AI (Claude) mostly as a navigation and sanity-checking partner. Here's the breakdown:
 
 - **Codebase orientation.** I pasted the `services/` files and asked it to summarize what each module is responsible for and to trace the call chain for "user rates a song" and "user views a playlist." This mostly confirmed what I'd already read in the README's "How to Read the Code" section, and it was a fast way to double-check I hadn't missed a service.
 - **Date/time semantics.** For the streak bug I already suspected the `weekday()` comparison, so I asked AI to confirm what Python's `datetime.weekday()` returns for each day (Monday = 0 … Sunday = 6) versus `isoweekday()` (Sunday = 7). This was purely to verify my reading of the code — I did *not* ask it "where is the bug," because when I tried that early on it pointed me at plausible-but-wrong spots (it flagged the `tzinfo` handling as suspicious, which turned out to be fine).
@@ -13,8 +16,6 @@ Where I overrode / verified it myself: the actual root causes I found by reading
 ---
 
 ## Codebase Map
-
-*(Written before opening any issue.)*
 
 ### Main files and their roles
 
@@ -149,7 +150,8 @@ A 24-hour window means "listening *now*" actually means "listened any time in th
 
 **My fix and side-effect check.** Changed `RECENT_THRESHOLD` to `timedelta(minutes=30)`, which matches the intent baked into the seed data (recent = last 30 min). After re-seeding, `get_friends_listening_now` returns only the three friends with events 10–20 minutes old and drops the hours-old ones. Boundary check on both sides of the window: events inside 30 min appear, events older than 30 min don't. Important side-effect I verified: `get_activity_feed` in the same file is **intentionally not** recency-filtered (its docstring says so and it uses no threshold), and it still returns all 8 seeded events — so tightening the constant only affects the "listening now" feed, not the activity feed.
 
+---
 
+## Regression Test
 
-
-
+I added `tests/test_notifications.py` (there was no notification test file before). `test_rating_notifies_sharer` seeds a sharer and a different rater, has the rater rate the song, and asserts the sharer receives exactly one `song_rated` notification. I verified it does its job by checking it out against the pre-fix `rate_song`: it fails with `assert 0 == 1` (no notification created). Against the fixed code it passes. I also added `test_rating_own_song_does_not_notify` to lock in the self-rating guard.
