@@ -81,3 +81,23 @@ The `days_since_last == 1` part is correct. The `and today.weekday() != 6` tacke
 
 *(AI use here: I asked AI only to confirm `weekday()` returns 6 for Sunday vs. `isoweekday()` returning 7. I found the line and the diagnosis by reading.)*
 
+### Issue #3 — The same song keeps showing up twice in search
+
+**How I reproduced it.** The hint said the bug is conditional — it depends on the song's state. Looking at `seed_data.py`, songs are deliberately created with 0, 1, and 3 tags. I searched for the 3-tag song in a shell: `search_songs("Crown Heights")` returned the song **three times**, while `search_songs("Midnight Drive")` (a 0-tag song) returned it once and `search_songs("Block Party")` (1-tag) once. So the number of duplicates equals the number of tags. The existing test `test_search_no_duplicates_multi_tag_song` asserts exactly one result and was failing.
+
+**How I found the root cause.** `/songs/search` → `search()` in [routes/songs.py](routes/songs.py) → `search_songs` in [services/search_service.py](services/search_service.py). The query is:
+
+```python
+db.session.query(Song)
+  .outerjoin(song_tags, Song.id == song_tags.c.song_id)
+  .filter(db.or_(Song.title.ilike(...), Song.artist.ilike(...)))
+  .all()
+```
+
+The moment it clicked was matching "duplicate count == tag count" to the `outerjoin` against `song_tags`. A song with N tags has N rows in the `song_tags` join table, so joining fans the song out into N result rows. A song with 0 tags produces 1 row (outer join keeps the unmatched song), 1 tag → 1 row, 3 tags → 3 rows. That's precisely the observed pattern.
+
+**The root cause.** The query outer-joins `Song` to the `song_tags` association table but the join isn't deduplicated. Because `song_tags` has one row per (song, tag), the join multiplies each song by its tag count, so multi-tag songs appear once per tag in the results. The join was presumably added to fetch tags, but tags are actually loaded separately by `Song.to_dict()` (the relationship is `lazy="subquery"`), so the join contributes nothing but duplicate rows.
+
+**My fix and side-effect check.** Added `.distinct()` to the query so each `Song` row is returned once regardless of how many `song_tags` rows it joins to. This is the minimal change that fixes the root cause (removing the join entirely would also work, but `.distinct()` is the smallest edit and keeps the query shape intact). I verified all three tag-count cases with the full `tests/test_search.py` suite (5 passing): 0-tag, 1-tag, and 3-tag songs each now appear exactly once, matching by title still works, and a no-match query still returns `[]`. Tags still come back correctly in each dict because they're loaded via the relationship, not the join.
+
+
