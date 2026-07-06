@@ -133,6 +133,23 @@ if song.shared_by != added_by_user_id:
 
 **My fix and side-effect check.** After the commit that persists the rating, I added the same notification pattern `add_to_playlist` uses: if `song.shared_by != user_id`, call `create_notification` with type `"song_rated"` and a body naming the rater, song, and score. I placed it *after* `db.session.commit()` so a failed rating never emits a stray notification. Side-effect checks: (1) rating your own song must not self-notify — confirmed in the shell, the `song.shared_by != user_id` guard mirrors the playlist function's guard and the count stayed flat. (2) The upsert path still works — re-rating an existing song updates the score and (reasonably) also notifies the sharer of the new rating; since `create_notification` is only reached after a successful commit, the unique-constraint upsert is unaffected. (3) Ran the whole test suite to be sure nothing else regressed.
 
+### Issue #2 — Friends Listening Now shows people from yesterday
+
+**How I reproduced it.** In a shell I gave a friend a single listening event 18 hours ago and called `get_friends_listening_now`. They still appeared in the "listening now" feed even though they'd last listened the previous evening. The seed data comments back this up: recent events are placed "within the past 30 minutes — should appear" and older ones "1–14 days ago — should NOT appear after fix." With the current code, any friend event from up to a full day ago surfaces as "listening now."
+
+**How I found the root cause.** `/feed/<id>/listening-now` → `get_friends_listening_now` in [services/feed_service.py](services/feed_service.py). The function is structurally fine — it computes `cutoff = now - RECENT_THRESHOLD`, filters events newer than the cutoff, and dedupes to the most recent per friend. The problem is the constant at the top of the file:
+
+```python
+RECENT_THRESHOLD = timedelta(hours=24)
+```
+
+A 24-hour window means "listening *now*" actually means "listened any time in the last day." That's the whole bug — the query logic is correct, the threshold value is just far too wide for a real-time "now" feed.
+
+**The root cause.** `RECENT_THRESHOLD` was set to 24 hours, so the recency filter admitted any listening event from the previous full day. A "listening now" feed should only show people actively listening in the last several minutes, so someone who listened yesterday evening still qualified and appeared as currently listening.
+
+**My fix and side-effect check.** Changed `RECENT_THRESHOLD` to `timedelta(minutes=30)`, which matches the intent baked into the seed data (recent = last 30 min). After re-seeding, `get_friends_listening_now` returns only the three friends with events 10–20 minutes old and drops the hours-old ones. Boundary check on both sides of the window: events inside 30 min appear, events older than 30 min don't. Important side-effect I verified: `get_activity_feed` in the same file is **intentionally not** recency-filtered (its docstring says so and it uses no threshold), and it still returns all 8 seeded events — so tightening the constant only affects the "listening now" feed, not the activity feed.
+
+
 
 
 
