@@ -116,5 +116,23 @@ The `[:-1]` slice drops the final element of the ordered list. Since the query i
 
 **My fix and side-effect check.** Changed `songs[:-1]` to `songs` so the full ordered list is returned. I checked the boundary case that a slice fix could break: the empty-playlist path. `test_empty_playlist_returns_empty_list` still passes — `[][:-1]` and `[]` both give `[]`, so that case was never broken and still isn't. Order is preserved (the `order_by(asc(position))` is untouched), verified by `test_playlist_returns_songs_in_order`. All 3 playlist tests pass.
 
+### Issue #4 — I got notified when a friend added my song to a playlist but not when they rated it
+
+**How I reproduced it.** In a shell against the seeded DB: `simone` shares "Crown Heights Anthem," `nova` rates it 5/5 via `rate_song(nova.id, song.id, 5)`, then I checked `get_notifications(simone.id)`. Count stayed at 0. For contrast, the "added to playlist" flow (`add_to_playlist`) *does* create a notification — the seed even pre-loads one so you can see the working pattern. So the reproduction is: rate someone else's song, then look at the sharer's notifications — nothing appears.
+
+**How I found the root cause.** The hint said this is architectural, not a typo, and to compare the working notification line-by-line with the missing one. Both live in [services/notification_service.py](services/notification_service.py). `add_to_playlist` ends with:
+
+```python
+if song.shared_by != added_by_user_id:
+    create_notification(user_id=song.shared_by, notification_type="song_added_to_playlist", body=...)
+```
+
+`rate_song` does all the rating work — validates the score, upserts the `Rating`, commits — and then just `return rating`. There is no `create_notification` call anywhere in it. Putting the two functions side by side made it obvious: the notification step that `add_to_playlist` performs was simply never written into `rate_song`. Not a broken condition — a missing block.
+
+**The root cause.** `rate_song` never notifies anyone. The notification feature was implemented for the "added to playlist" event (`add_to_playlist` calls `create_notification`) but the parallel "song rated" event was left out entirely. There's no guard that's failing and no typo'd type string — the whole notify step is absent from `rate_song`.
+
+**My fix and side-effect check.** After the commit that persists the rating, I added the same notification pattern `add_to_playlist` uses: if `song.shared_by != user_id`, call `create_notification` with type `"song_rated"` and a body naming the rater, song, and score. I placed it *after* `db.session.commit()` so a failed rating never emits a stray notification. Side-effect checks: (1) rating your own song must not self-notify — confirmed in the shell, the `song.shared_by != user_id` guard mirrors the playlist function's guard and the count stayed flat. (2) The upsert path still works — re-rating an existing song updates the score and (reasonably) also notifies the sharer of the new rating; since `create_notification` is only reached after a successful commit, the unique-constraint upsert is unaffected. (3) Ran the whole test suite to be sure nothing else regressed.
+
+
 
 
