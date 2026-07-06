@@ -100,4 +100,21 @@ The moment it clicked was matching "duplicate count == tag count" to the `outerj
 
 **My fix and side-effect check.** Added `.distinct()` to the query so each `Song` row is returned once regardless of how many `song_tags` rows it joins to. This is the minimal change that fixes the root cause (removing the join entirely would also work, but `.distinct()` is the smallest edit and keeps the query shape intact). I verified all three tag-count cases with the full `tests/test_search.py` suite (5 passing): 0-tag, 1-tag, and 3-tag songs each now appear exactly once, matching by title still works, and a no-match query still returns `[]`. Tags still come back correctly in each dict because they're loaded via the relationship, not the join.
 
+### Issue #5 — The last song in a playlist never shows up
+
+**How I reproduced it.** `test_playlist_returns_all_songs` in `tests/test_playlists.py` seeds a 5-song playlist and asserts `len(songs) == 5`; it was failing with `4`. I also hit `GET /playlists/<id>/songs` for a seeded playlist and confirmed the highest-`position` song was always missing from the response.
+
+**How I found the root cause.** `/playlists/<id>/songs` → `get_songs()` in [routes/playlists.py](routes/playlists.py) → `get_playlist_songs` in [services/playlist_service.py](services/playlist_service.py). The query itself is correct — it joins `playlist_entries`, filters by playlist, and orders by `position` ascending. The bug is the very last line:
+
+```python
+return [song.to_dict() for song in songs[:-1]]
+```
+
+The `[:-1]` slice drops the final element of the ordered list. Since the query is ordered by `position` ascending, the dropped element is always the last song in the playlist. The docstring even says "This function returns all songs in the playlist," which contradicts the slice — that mismatch is what made me certain this was the bug and not intended behavior.
+
+**The root cause.** `get_playlist_songs` slices the result list with `songs[:-1]`, which returns everything except the last element. Combined with the ascending `position` ordering, this silently drops the last song of every playlist. There's no off-by-one in the query or the position data — it's purely the errant slice in the return statement.
+
+**My fix and side-effect check.** Changed `songs[:-1]` to `songs` so the full ordered list is returned. I checked the boundary case that a slice fix could break: the empty-playlist path. `test_empty_playlist_returns_empty_list` still passes — `[][:-1]` and `[]` both give `[]`, so that case was never broken and still isn't. Order is preserved (the `order_by(asc(position))` is untouched), verified by `test_playlist_returns_songs_in_order`. All 3 playlist tests pass.
+
+
 
